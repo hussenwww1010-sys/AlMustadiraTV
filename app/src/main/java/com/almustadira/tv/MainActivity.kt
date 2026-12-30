@@ -1,6 +1,7 @@
 package com.almustadira.tv
 
 import android.app.Activity
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -8,14 +9,15 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
-import android.view.ViewOutlineProvider
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextClock
 import android.widget.TextView
 import android.widget.Toast
+import android.text.Editable
+import android.text.TextWatcher
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -35,850 +37,1288 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
 
-    private lateinit var player: ExoPlayer
-    private lateinit var playerView: PlayerView
-    private lateinit var channelRow: LinearLayout
-    private lateinit var categoryRow: LinearLayout
-    private lateinit var statusText: TextView
-    private lateinit var nowTitle: TextView
-    private lateinit var nowSub: TextView
-    private lateinit var hero: LinearLayout
-    private lateinit var playerCard: FrameLayout
-    private lateinit var playerOverlay: LinearLayout
-    private lateinit var scrollRoot: ScrollView
-    private lateinit var fsContainer: FrameLayout
-    private lateinit var playerCardParams: LinearLayout.LayoutParams
-    private val aspectPills = mutableListOf<TextView>()
-    private var aspectIndex = 0
-    private var lastChannel: Channel? = null
-    private var retries = 0
-    private var controllerVisible = false
-    private val aspectModes = listOf(
-        AspectRatioFrameLayout.RESIZE_MODE_FIT to "ملائم",
-        AspectRatioFrameLayout.RESIZE_MODE_FILL to "تمديد",
-        AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "تكبير"
-    )
-
-    private val executor = Executors.newSingleThreadExecutor()
-
-    // الألوان
-    private val bgA = Color.rgb(6, 9, 24)
-    private val bgB = Color.rgb(38, 10, 68)
-    private val bgC = Color.rgb(125, 18, 72)
-    private val cyan = Color.rgb(0, 229, 255)
-    private val purple = Color.rgb(168, 85, 247)
-    private val pink = Color.rgb(236, 72, 153)
-    private val glass = Color.argb(46, 255, 255, 255)
-    private val glassDark = Color.argb(90, 10, 5, 30)
-
-    private var channels: List<Channel> = emptyList()
-    private var selectedCategory = ALL
-    private var currentUrl = ""
-    private var isFullscreen = false
-    @Volatile private var isLoading = false
-
-    private val dataUrl =
-        "https://hussenwww1010-sys.github.io/AlMustadiraTV/data.json"
-
-    companion object {
-        private const val ALL = "الكل"
-    }
-
-    data class Channel(
+    private data class Channel(
         val name: String,
         val url: String,
         val type: String,
         val category: String,
         val quality: String,
-        val userAgent: String,
+        val agent: String,
         val referer: String
     )
 
-    // ───────────────────────── أدوات مساعدة ─────────────────────────
+    private val feed =
+        "https://hussenwww1010-sys.github.io/AlMustadiraTV/data.json"
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private val pool = Executors.newSingleThreadExecutor()
 
-    private fun shape(
+    private val prefs by lazy {
+        getSharedPreferences("almustadira_v2", MODE_PRIVATE)
+    }
+
+    private val background = Color.rgb(9, 13, 26)
+    private val panel = Color.rgb(21, 29, 49)
+    private val accent = Color.rgb(33, 191, 238)
+    private val muted = Color.rgb(166, 182, 205)
+
+    private var channels = emptyList<Channel>()
+    private var category = "الكل"
+    private var query = ""
+    private var favoritesOnly = false
+    private var current: Channel? = null
+    private var attempts = 0
+    private var loading = false
+    private var fullscreen = false
+    private var aspect = 0
+
+    private lateinit var player: ExoPlayer
+    private lateinit var playerView: PlayerView
+    private lateinit var root: FrameLayout
+    private lateinit var content: ScrollView
+    private lateinit var playerHolder: FrameLayout
+    private lateinit var playerBox: FrameLayout
+    private lateinit var status: TextView
+    private lateinit var title: TextView
+    private lateinit var categories: LinearLayout
+    private lateinit var channelList: LinearLayout
+    private lateinit var count: TextView
+    private lateinit var favoriteToggle: TextView
+
+    private var lastFocus: View? = null
+
+    private val aspectNames = arrayOf(
+        "ملائم",
+        "ملء",
+        "تكبير"
+    )
+
+    private val aspectValues = intArrayOf(
+        AspectRatioFrameLayout.RESIZE_MODE_FIT,
+        AspectRatioFrameLayout.RESIZE_MODE_FILL,
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+    )
+
+    // أدوات التصميم
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density + 0.5f).toInt()
+    }
+
+    private fun bg(
         color: Int,
-        radius: Int,
-        stroke: Int = 0,
-        strokeW: Int = 0
+        radius: Int = 14,
+        border: Int = 0
     ) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
-        if (strokeW > 0) setStroke(dp(strokeW), stroke)
-    }
 
-    private fun cardBg(focused: Boolean, selected: Boolean) = when {
-        focused -> GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(purple, pink)
-        ).apply {
-            cornerRadius = dp(20).toFloat()
-            setStroke(dp(2), cyan)
+        if (border != 0) {
+            setStroke(dp(2), border)
         }
-        selected -> shape(glass, 20, cyan, 2)
-        else -> shape(glass, 20, Color.argb(40, 255, 255, 255), 1)
     }
 
-    private fun chipBg(focused: Boolean, selected: Boolean) = when {
-        focused -> shape(purple, 22, cyan, 2)
-        selected -> shape(pink, 22)
-        else -> shape(glass, 22)
-    }
+    private fun label(
+        textValue: String,
+        size: Float = 16f,
+        bold: Boolean = false,
+        color: Int = Color.WHITE
+    ) = TextView(this).apply {
 
-    private fun makePill(label: String, onClick: () -> Unit) =
-        TextView(this).apply {
-            text = label
-            textSize = 15f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(dp(18), dp(8), dp(18), dp(8))
-            isFocusable = true
-            isClickable = true
-            background = shape(glass, 22)
-            setOnClickListener { onClick() }
-            setOnFocusChangeListener { v, f ->
-                v.background =
-                    if (f) shape(purple, 22, cyan, 2) else shape(glass, 22)
-            }
+        text = textValue
+        textSize = size
+        setTextColor(color)
+
+        if (bold) {
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
         }
 
-    private fun hScroll(row: LinearLayout) = HorizontalScrollView(this).apply {
-        isHorizontalScrollBarEnabled = false
-        clipChildren = false
-        clipToPadding = false
-        setPadding(dp(4), dp(10), dp(4), dp(10))
-        addView(row)
+        gravity = Gravity.CENTER_VERTICAL
     }
 
-    // ───────────────────────── دورة الحياة ─────────────────────────
+    private fun button(
+        textValue: String,
+        click: () -> Unit
+    ) = label(textValue, 14f, true).apply {
+
+        gravity = Gravity.CENTER
+
+        setPadding(
+            dp(15),
+            dp(11),
+            dp(15),
+            dp(11)
+        )
+
+        background = bg(panel)
+
+        isFocusable = true
+        isClickable = true
+
+        setOnClickListener {
+            click()
+        }
+
+        setOnFocusChangeListener { v, focused ->
+
+            v.background = bg(
+                if (focused) Color.rgb(27, 83, 114)
+                else panel,
+                14,
+                if (focused) accent else 0
+            )
+
+            v.animate()
+                .scaleX(if (focused) 1.03f else 1f)
+                .scaleY(if (focused) 1.03f else 1f)
+                .setDuration(120)
+                .start()
+        }
+    }
+
+    private fun row() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
+    }
+
+    private fun column() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutDirection = View.LAYOUT_DIRECTION_RTL
+    }
+
+    private fun space(
+        parent: LinearLayout,
+        height: Int
+    ) {
+        parent.addView(
+            View(this),
+            LinearLayout.LayoutParams(
+                1,
+                dp(height)
+            )
+        )
+    }
+
+    private fun isWide(): Boolean {
+        return resources.configuration.screenWidthDp >= 600 ||
+            resources.configuration.orientation ==
+            Configuration.ORIENTATION_LANDSCAPE
+    }
+
+    // تشغيل التطبيق
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = bgA
-        window.navigationBarColor = bgA
-        buildInterface()
 
-        val renderersFactory = DefaultRenderersFactory(this)
-            .setEnableDecoderFallback(true)
-        player = ExoPlayer.Builder(this, renderersFactory).build()
-        playerView.player = player
+        window.statusBarColor = background
+        window.navigationBarColor = background
+
+        player = ExoPlayer.Builder(
+            this,
+            DefaultRenderersFactory(this)
+                .setEnableDecoderFallback(true)
+        ).build()
+
         player.addListener(object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) {
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
 
-                    // البث تأخر عن النافذة المباشرة: نرجع للمباشر
-                    if (error.errorCode ==
-                        PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
-                    ) {
-                        player.seekToDefaultPosition()
-                        player.prepare()
-                        return@runOnUiThread
-                    }
+            override fun onPlaybackStateChanged(state: Int) {
 
-                    // إعادة المحاولة تلقائياً مرتين
-                    val ch = lastChannel
-                    if (ch != null && retries < 2) {
-                        retries++
-                        statusText.text = "إعادة المحاولة ($retries/2)..."
-                        playChannel(ch, isRetry = true)
-                        return@runOnUiThread
-                    }
+                if (!::status.isInitialized) return
 
-                    statusText.text = "تعذر التشغيل (${error.errorCodeName})"
-                    Toast.makeText(
-                        this@MainActivity,
-                        "تعذر تشغيل القناة: ${error.errorCodeName}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                status.text = when (state) {
+
+                    Player.STATE_BUFFERING ->
+                        "جاري تحميل البث..."
+
+                    Player.STATE_READY ->
+                        "● البث يعمل"
+
+                    Player.STATE_ENDED ->
+                        "انتهى البث"
+
+                    else ->
+                        if (current == null)
+                            "اختر قناة للمشاهدة"
+                        else
+                            "متوقف"
                 }
             }
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (isFinishing || isDestroyed) return
-                statusText.text = when (playbackState) {
-                    Player.STATE_BUFFERING -> "⏳ جاري تحميل البث..."
-                    Player.STATE_READY -> "🟢 البث جاهز"
-                    Player.STATE_ENDED -> "انتهى البث"
-                    else ->
-                        if (channels.isEmpty()) "بانتظار القنوات..."
-                        else "اختر قناة للمشاهدة"
+            override fun onPlayerError(error: PlaybackException) {
+
+                if (
+                    error.errorCode ==
+                    PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+                ) {
+                    player.seekToDefaultPosition()
+                    player.prepare()
+                    return
+                }
+
+                val ch = current
+
+                if (ch != null && attempts < 2) {
+
+                    attempts++
+
+                    status.text =
+                        "إعادة الاتصال ($attempts/2)"
+
+                    status.postDelayed({
+
+                        if (
+                            !isFinishing &&
+                            !isDestroyed &&
+                            current?.url == ch.url
+                        ) {
+                            play(ch, true)
+                        }
+
+                    }, 1500L * attempts)
+
+                } else {
+
+                    status.text =
+                        "تعذر تشغيل القناة: ${error.errorCodeName}"
                 }
             }
         })
-        loadChannels()
+
+        buildUi()
+        load()
     }
 
-    // ───────────────────────── بناء الواجهة ─────────────────────────
+    // بناء الواجهة
 
-    private fun buildInterface() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(bgA, bgB, bgC)
+    private fun buildUi() {
+
+        root = FrameLayout(this).apply {
+            setBackgroundColor(background)
+        }
+
+        content = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+        }
+
+        val page = column().apply {
+            setPadding(
+                dp(16),
+                dp(18),
+                dp(16),
+                dp(24)
             )
-            setPadding(dp(32), dp(18), dp(32), dp(14))
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            clipChildren = false
         }
 
-        // ── الشريط العلوي ──
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val logo = TextView(this).apply {
-            text = "▶"
-            textSize = 20f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(cyan, purple)
-            ).apply { cornerRadius = dp(14).toFloat() }
-        }
-        top.addView(logo, LinearLayout.LayoutParams(dp(44), dp(44)))
-
-        val title = TextView(this).apply {
-            text = "المستديرة TV"
-            textSize = 26f
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            setPadding(dp(12), 0, dp(12), 0)
-        }
-        top.addView(title)
-
-        top.addView(
-            View(this),
-            LinearLayout.LayoutParams(0, 1, 1f)
-        )
-
-        val reload = makePill("↻  تحديث القنوات") { loadChannels() }
-        top.addView(reload)
-
-        val clockCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(24), 0, 0, 0)
-        }
-        val clock = TextClock(this).apply {
-            format12Hour = "HH:mm"
-            format24Hour = "HH:mm"
-            textSize = 28f
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-        }
-        val date = TextClock(this).apply {
-            format12Hour = "EEEE d MMMM"
-            format24Hour = "EEEE d MMMM"
-            textSize = 12f
-            setTextColor(Color.LTGRAY)
-            gravity = Gravity.CENTER
-        }
-        clockCol.addView(clock)
-        clockCol.addView(date)
-        top.addView(clockCol)
+        content.addView(page)
 
         root.addView(
-            top,
+            content,
+            FrameLayout.LayoutParams(-1, -1)
+        )
+
+        // الشريط العلوي
+
+        val header = row()
+
+        header.addView(
+            label(
+                "◉  المستديرة TV",
+                if (isWide()) 27f else 23f,
+                true
+            ),
             LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                0,
+                -2,
+                1f
             )
         )
 
-        // ── القسم الرئيسي: معلومات + المشغل ──
-        hero = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            clipChildren = false
+        header.addView(
+            button("تحديث ↻") {
+                load()
+            }
+        )
+
+        page.addView(header)
+
+        space(page, 16)
+
+        // معلومات القناة والمشغل
+
+        val wide = isWide()
+
+        val feature =
+            if (wide) row()
+            else column()
+
+        val info = column().apply {
+
+            background = bg(panel, 20)
+
+            setPadding(
+                dp(18),
+                dp(18),
+                dp(18),
+                dp(18)
+            )
         }
 
-        val info = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = shape(glassDark, 28, Color.argb(40, 255, 255, 255), 1)
-            setPadding(dp(24), dp(20), dp(24), dp(20))
-        }
+        info.addView(
+            label(
+                "● بث مباشر",
+                13f,
+                true,
+                accent
+            )
+        )
 
-        info.addView(TextView(this).apply {
-            text = "● يُشاهد الآن"
-            textSize = 13f
-            setTextColor(cyan)
-        })
-        nowTitle = TextView(this).apply {
-            text = "المستديرة TV"
-            textSize = 30f
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            setPadding(0, dp(8), 0, dp(4))
-        }
-        info.addView(nowTitle)
-        nowSub = TextView(this).apply {
-            text = "اختر قناة من القائمة بالأسفل"
-            textSize = 15f
-            setTextColor(Color.LTGRAY)
-        }
-        info.addView(nowSub)
-        statusText = TextView(this).apply {
-            text = "جاري تحميل القنوات..."
-            textSize = 14f
-            setTextColor(Color.rgb(200, 180, 255))
-            setPadding(0, dp(14), 0, dp(14))
-        }
-        info.addView(statusText)
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        btnRow.addView(makePill("⛶  ملء الشاشة") { setFullscreen(true) })
-        val aspectPill = makePill("") { cycleAspect() }
-        aspectPills.add(aspectPill)
-        btnRow.addView(
-            aspectPill,
+        space(info, 12)
+
+        title = label(
+            "مرحباً بك في المستديرة",
+            23f,
+            true
+        )
+
+        info.addView(title)
+
+        space(info, 8)
+
+        status = label(
+            "جاري تجهيز القنوات...",
+            14f,
+            false,
+            muted
+        )
+
+        info.addView(status)
+
+        space(info, 16)
+
+        val controls = row()
+
+        controls.addView(
+            button("⛶ تكبير") {
+                setFullscreen(true)
+            }
+        )
+
+        controls.addView(
+            button("شكل الصورة") {
+                cycleAspect()
+            },
             LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(10) }
+                -2,
+                -2
+            ).apply {
+                marginStart = dp(8)
+            }
         )
-        info.addView(btnRow)
-        updateAspectLabels()
 
-        hero.addView(
-            info,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
-        )
+        info.addView(controls)
+
+        // مشغل الفيديو
 
         playerView = PlayerView(this).apply {
+
             useController = true
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+
+            setShowBuffering(
+                PlayerView.SHOW_BUFFERING_WHEN_PLAYING
+            )
+
+            resizeMode = aspectValues[aspect]
+
             setBackgroundColor(Color.BLACK)
+
+            player = this@MainActivity.player
+
             keepScreenOn = true
         }
-        playerCard = FrameLayout(this).apply {
-            background = shape(Color.BLACK, 28, Color.argb(70, 0, 229, 255), 2)
-            outlineProvider = ViewOutlineProvider.BACKGROUND
+
+        playerBox = FrameLayout(this).apply {
+
+            background = bg(
+                Color.BLACK,
+                18,
+                accent
+            )
+
             clipToOutline = true
+
             addView(
                 playerView,
                 FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
+                    -1,
+                    -1
                 )
             )
         }
-        // أزرار فوق المشغل: ملء الشاشة + شكل الصورة
-        playerOverlay = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-        }
-        val fsBtn = makePill("⛶") { setFullscreen(!isFullscreen) }
-        val overlayAspect = makePill("") { cycleAspect() }
-        aspectPills.add(overlayAspect)
-        playerOverlay.addView(fsBtn)
-        playerOverlay.addView(
-            overlayAspect,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(8) }
-        )
-        playerCard.addView(
-            playerOverlay,
+
+        playerHolder = FrameLayout(this)
+
+        playerHolder.addView(
+            playerBox,
             FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START
-            )
-        )
-        updateAspectLabels()
-
-        playerView.setControllerVisibilityListener(
-            PlayerView.ControllerVisibilityListener { v ->
-                controllerVisible = v == View.VISIBLE
-                updateOverlayVisibility()
-            }
-        )
-
-        // ارتفاع ثابت للمشغل حتى لا ينضغط على الشاشات الصغيرة
-        val heroHeight = (resources.displayMetrics.heightPixels * 0.45f)
-            .toInt().coerceAtLeast(dp(210))
-
-        playerCardParams = LinearLayout.LayoutParams(
-            0,
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            2f
-        ).apply { marginStart = dp(20) }
-        hero.addView(playerCard, playerCardParams)
-
-        root.addView(
-            hero,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                heroHeight
-            ).apply { topMargin = dp(14) }
-        )
-
-        // ── الجزء السفلي: التصنيفات + القنوات ──
-        val bottom = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false
-        }
-
-        categoryRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            clipChildren = false
-        }
-        bottom.addView(
-            hScroll(categoryRow),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+                -1,
+                -1
             )
         )
 
-        bottom.addView(TextView(this).apply {
-            text = "قنواتك"
-            textSize = 18f
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            setPadding(dp(6), dp(2), 0, 0)
-        })
+        // توزيع الشاشة حسب الجهاز
 
-        channelRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            clipChildren = false
-        }
-        bottom.addView(
-            hScroll(channelRow),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
+        if (wide) {
 
-        root.addView(
-            bottom,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        )
-
-        scrollRoot = ScrollView(this).apply {
-            isFillViewport = true
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(
-                root,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
+            feature.addView(
+                info,
+                LinearLayout.LayoutParams(
+                    0,
+                    dp(270),
+                    1f
                 )
             )
-        }
-        fsContainer = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-            visibility = View.GONE
-        }
-        val outer = FrameLayout(this).apply {
-            setBackgroundColor(bgA)
-            addView(
-                scrollRoot,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
+
+            feature.addView(
+                playerHolder,
+                LinearLayout.LayoutParams(
+                    0,
+                    dp(270),
+                    1.65f
+                ).apply {
+                    marginStart = dp(14)
+                }
             )
-            addView(
-                fsContainer,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-            )
-        }
-        setContentView(outer)
-    }
 
-    private fun cycleAspect() {
-        aspectIndex = (aspectIndex + 1) % aspectModes.size
-        playerView.resizeMode = aspectModes[aspectIndex].first
-        updateAspectLabels()
-    }
-
-    private fun updateAspectLabels() {
-        val label = "⤢ " + aspectModes[aspectIndex].second
-        aspectPills.forEach { it.text = label }
-    }
-
-    private fun updateOverlayVisibility() {
-        playerOverlay.visibility =
-            if (!isFullscreen || controllerVisible) View.VISIBLE else View.GONE
-    }
-
-    private fun setFullscreen(on: Boolean) {
-        if (on == isFullscreen) return
-        isFullscreen = on
-        if (on) {
-            hero.removeView(playerCard)
-            fsContainer.addView(
-                playerCard,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
-                )
-            )
-            fsContainer.visibility = View.VISIBLE
-            scrollRoot.visibility = View.GONE
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility =
-                View.SYSTEM_UI_FLAG_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-            playerView.requestFocus()
         } else {
-            fsContainer.removeView(playerCard)
-            fsContainer.visibility = View.GONE
-            hero.addView(playerCard, playerCardParams)
-            scrollRoot.visibility = View.VISIBLE
-            @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
-            refocusSelected()
-        }
-        updateOverlayVisibility()
-    }
 
-    private fun refocusSelected() {
-        for (i in 0 until channelRow.childCount) {
-            val v = channelRow.getChildAt(i)
-            if ((v.tag as? Channel)?.url == currentUrl) {
-                v.requestFocus()
-                return
+            feature.addView(
+                playerHolder,
+                LinearLayout.LayoutParams(
+                    -1,
+                    dp(210)
+                )
+            )
+
+            feature.addView(
+                info,
+                LinearLayout.LayoutParams(
+                    -1,
+                    -2
+                ).apply {
+                    topMargin = dp(12)
+                }
+            )
+        }
+
+        page.addView(feature)
+
+        space(page, 20)
+
+        // عنوان القنوات والمفضلة
+
+        val tools = row()
+
+        favoriteToggle = button("☆ المفضلة") {
+
+            favoritesOnly = !favoritesOnly
+
+            updateFavoriteButton()
+            renderChannels()
+        }
+
+        tools.addView(favoriteToggle)
+
+        tools.addView(
+            label(
+                "القنوات",
+                20f,
+                true
+            ),
+            LinearLayout.LayoutParams(
+                0,
+                -2,
+                1f
+            ).apply {
+                marginStart = dp(14)
             }
+        )
+
+        page.addView(tools)
+
+        space(page, 10)
+
+        // البحث
+
+        val search = EditText(this).apply {
+
+            hint = "ابحث عن قناة..."
+
+            textSize = 16f
+
+            setSingleLine(true)
+
+            setTextColor(Color.WHITE)
+            setHintTextColor(muted)
+
+            background = bg(panel)
+
+            setPadding(
+                dp(16),
+                dp(10),
+                dp(16),
+                dp(10)
+            )
+
+            inputType =
+                android.text.InputType.TYPE_CLASS_TEXT
+
+            addTextChangedListener(
+                object : TextWatcher {
+
+                    override fun beforeTextChanged(
+                        s: CharSequence?,
+                        start: Int,
+                        count: Int,
+                        after: Int
+                    ) {}
+
+                    override fun onTextChanged(
+                        s: CharSequence?,
+                        start: Int,
+                        before: Int,
+                        count: Int
+                    ) {
+
+                        query = s?.toString().orEmpty()
+
+                        renderChannels()
+                    }
+
+                    override fun afterTextChanged(
+                        s: Editable?
+                    ) {}
+                }
+            )
         }
-        channelRow.getChildAt(0)?.requestFocus()
+
+        page.addView(
+            search,
+            LinearLayout.LayoutParams(
+                -1,
+                dp(50)
+            )
+        )
+
+        space(page, 10)
+
+        // التصنيفات
+
+        categories = row()
+
+        page.addView(
+            HorizontalScrollView(this).apply {
+
+                isHorizontalScrollBarEnabled = false
+
+                addView(categories)
+            }
+        )
+
+        space(page, 12)
+
+        count = label(
+            "",
+            13f,
+            false,
+            muted
+        )
+
+        page.addView(count)
+
+        space(page, 8)
+
+        // قائمة القنوات
+
+        channelList = column()
+
+        page.addView(channelList)
+
+        setContentView(root)
+
+        updateFavoriteButton()
+        renderCategories()
+        renderChannels()
     }
 
-    // ───────────────────────── تحميل القنوات ─────────────────────────
+    // المفضلة
 
-    private fun loadChannels() {
-        if (isLoading || isFinishing || isDestroyed) return
-        isLoading = true
-        statusText.text = "جاري تحميل القنوات..."
-        executor.execute {
-            var connection: HttpURLConnection? = null
-            try {
-                connection = URL(dataUrl).openConnection() as HttpURLConnection
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 15000
-                connection.readTimeout = 15000
-                connection.setRequestProperty("Cache-Control", "no-cache")
-                connection.setRequestProperty("Accept", "application/json")
+    private fun updateFavoriteButton() {
 
-                val responseCode = connection.responseCode
-                if (responseCode !in 200..299) {
-                    throw IllegalStateException("HTTP $responseCode")
+        favoriteToggle.text =
+            if (favoritesOnly)
+                "★ كل القنوات"
+            else
+                "☆ المفضلة"
+    }
+
+    private fun favoriteUrls(): Set<String> {
+        return prefs.getStringSet(
+            "favorite_urls",
+            emptySet()
+        ).orEmpty()
+    }
+
+    private fun toggleFavorite(ch: Channel) {
+
+        val set = favoriteUrls().toMutableSet()
+
+        if (!set.add(ch.url)) {
+            set.remove(ch.url)
+        }
+
+        prefs.edit()
+            .putStringSet("favorite_urls", set)
+            .apply()
+
+        renderChannels()
+    }
+
+    // عرض التصنيفات
+
+    private fun renderCategories() {
+
+        categories.removeAllViews()
+
+        val names =
+            listOf("الكل") +
+            channels.map { it.category }
+                .filter { it.isNotBlank() }
+                .distinct()
+
+        names.forEach { name ->
+
+            val item = button(name) {
+
+                category = name
+
+                renderCategories()
+                renderChannels()
+            }
+
+            if (category == name) {
+
+                item.background = bg(
+                    Color.rgb(24, 85, 119),
+                    14,
+                    accent
+                )
+            }
+
+            categories.addView(
+                item,
+                LinearLayout.LayoutParams(
+                    -2,
+                    -2
+                ).apply {
+                    marginEnd = dp(8)
+                }
+            )
+        }
+    }
+
+    // عرض القنوات
+
+    private fun renderChannels() {
+
+        if (!::channelList.isInitialized) return
+
+        channelList.removeAllViews()
+
+        val list = channels.filter { ch ->
+
+            (category == "الكل" ||
+                ch.category == category) &&
+
+            (!favoritesOnly ||
+                ch.url in favoriteUrls()) &&
+
+            (query.isBlank() ||
+                ch.name.contains(
+                    query,
+                    ignoreCase = true
+                ))
+        }
+
+        count.text = "${list.size} قناة"
+
+        if (list.isEmpty()) {
+
+            channelList.addView(
+                label(
+                    "لا توجد قنوات مطابقة",
+                    15f,
+                    false,
+                    muted
+                )
+            )
+
+            return
+        }
+
+        list.forEach { ch ->
+
+            val card = row().apply {
+
+                background = bg(
+                    panel,
+                    14,
+                    if (current?.url == ch.url)
+                        accent
+                    else
+                        0
+                )
+
+                setPadding(
+                    dp(12),
+                    dp(9),
+                    dp(12),
+                    dp(9)
+                )
+
+                isFocusable = true
+                isClickable = true
+
+                contentDescription =
+                    "تشغيل ${ch.name}"
+
+                setOnClickListener {
+                    play(ch)
                 }
 
-                val jsonText = connection.inputStream
-                    .bufferedReader(Charsets.UTF_8)
-                    .use { it.readText() }
+                setOnFocusChangeListener { v, focus ->
 
-                val array = JSONObject(jsonText).optJSONArray("channels")
-                    ?: throw IllegalStateException(
-                        "ملف data.json لا يحتوي على channels"
+                    v.background = bg(
+                        if (focus)
+                            Color.rgb(26, 69, 99)
+                        else
+                            panel,
+                        14,
+                        if (
+                            focus ||
+                            current?.url == ch.url
+                        ) accent else 0
                     )
+                }
+            }
 
-                val loaded = mutableListOf<Channel>()
+            val playIcon = label(
+                "▶",
+                22f,
+                true,
+                accent
+            ).apply {
+                gravity = Gravity.CENTER
+            }
+
+            card.addView(
+                playIcon,
+                LinearLayout.LayoutParams(
+                    dp(40),
+                    dp(42)
+                )
+            )
+
+            val detail = column()
+
+            detail.addView(
+                label(
+                    ch.name,
+                    16f,
+                    true
+                ).apply {
+
+                    maxLines = 1
+
+                    ellipsize =
+                        android.text.TextUtils.TruncateAt.END
+                }
+            )
+
+            detail.addView(
+                label(
+                    listOf(
+                        ch.category,
+                        ch.quality
+                    )
+                        .filter { it.isNotBlank() }
+                        .joinToString(" • "),
+                    12f,
+                    false,
+                    muted
+                )
+            )
+
+            card.addView(
+                detail,
+                LinearLayout.LayoutParams(
+                    0,
+                    -2,
+                    1f
+                )
+            )
+
+            val star = button(
+                if (ch.url in favoriteUrls())
+                    "★"
+                else
+                    "☆"
+            ) {
+                toggleFavorite(ch)
+            }
+
+            star.contentDescription =
+                "تبديل مفضلة ${ch.name}"
+
+            card.addView(star)
+
+            channelList.addView(
+                card,
+                LinearLayout.LayoutParams(
+                    -1,
+                    dp(74)
+                ).apply {
+                    bottomMargin = dp(8)
+                }
+            )
+        }
+    }
+
+    // تحميل القنوات من JSON
+
+    private fun load() {
+
+        if (loading || isFinishing) return
+
+        loading = true
+
+        status.text =
+            "جاري تحميل قائمة القنوات..."
+
+        pool.execute {
+
+            var conn: HttpURLConnection? = null
+
+            try {
+
+                conn =
+                    URL(feed).openConnection()
+                        as HttpURLConnection
+
+                conn.connectTimeout = 15000
+                conn.readTimeout = 15000
+
+                conn.setRequestProperty(
+                    "Accept",
+                    "application/json"
+                )
+
+                conn.setRequestProperty(
+                    "Cache-Control",
+                    "no-cache"
+                )
+
+                if (conn.responseCode !in 200..299) {
+                    error("HTTP ${conn.responseCode}")
+                }
+
+                val body =
+                    conn.inputStream
+                        .bufferedReader(Charsets.UTF_8)
+                        .use { it.readText() }
+
+                val array =
+                    JSONObject(body)
+                        .getJSONArray("channels")
+
+                val result = ArrayList<Channel>()
+
                 for (i in 0 until array.length()) {
-                    val item = array.optJSONObject(i) ?: continue
-                    if (!item.optBoolean("enabled", true)) continue
-                    val url = item.optString("url", "").trim()
-                    if (!url.startsWith("https://", true) &&
-                        !url.startsWith("http://", true)
+
+                    val item =
+                        array.optJSONObject(i)
+                            ?: continue
+
+                    if (
+                        !item.optBoolean(
+                            "enabled",
+                            true
+                        )
                     ) continue
 
-                    loaded.add(
+                    val url =
+                        item.optString("url").trim()
+
+                    if (
+                        !url.startsWith(
+                            "https://",
+                            true
+                        ) &&
+                        !url.startsWith(
+                            "http://",
+                            true
+                        )
+                    ) continue
+
+                    result.add(
                         Channel(
-                            name = item.optString("name", "قناة ${i + 1}"),
+                            name = item.optString(
+                                "name",
+                                "قناة ${i + 1}"
+                            ),
                             url = url,
-                            type = item.optString("type", "auto")
-                                .trim().lowercase(),
-                            category = item.optString("category", "رياضية"),
-                            quality = item.optString("quality", ""),
-                            userAgent = item.optString("userAgent", ""),
-                            referer = item.optString("referer", "")
+                            type = item.optString(
+                                "type",
+                                "auto"
+                            ).lowercase(),
+                            category = item.optString(
+                                "category",
+                                "رياضية"
+                            ),
+                            quality = item.optString(
+                                "quality"
+                            ),
+                            agent = item.optString(
+                                "userAgent"
+                            ),
+                            referer = item.optString(
+                                "referer"
+                            )
                         )
                     )
                 }
 
                 runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    channels = loaded
-                    isLoading = false
-                    selectedCategory = ALL
-                    showCategories()
-                    showChannels(focusFirst = true)
-                    statusText.text =
-                        if (loaded.isEmpty()) "لا توجد قنوات بروابط صالحة"
-                        else "تم تحميل ${loaded.size} قناة"
+
+                    if (
+                        isFinishing ||
+                        isDestroyed
+                    ) return@runOnUiThread
+
+                    loading = false
+
+                    channels = result
+
+                    if (
+                        category != "الكل" &&
+                        channels.none {
+                            it.category == category
+                        }
+                    ) {
+                        category = "الكل"
+                    }
+
+                    renderCategories()
+                    renderChannels()
+
+                    status.text =
+                        "تم تحميل ${result.size} قناة"
+
+                    val saved =
+                        prefs.getString(
+                            "last_url",
+                            null
+                        )
+
+                    if (current == null) {
+
+                        result.firstOrNull {
+                            it.url == saved
+                        }?.let {
+
+                            current = it
+
+                            title.text =
+                                "آخر مشاهدة: ${it.name}"
+
+                            renderChannels()
+                        }
+                    }
                 }
+
             } catch (e: Exception) {
+
                 runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    isLoading = false
-                    statusText.text = "تعذر تحميل القنوات"
-                    Toast.makeText(
-                        this@MainActivity,
-                        "تعذر تحميل data.json. تحقق من الإنترنت والملف.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    showCategories()
-                    showChannels(focusFirst = false)
+
+                    if (
+                        !isFinishing &&
+                        !isDestroyed
+                    ) {
+
+                        loading = false
+
+                        status.text =
+                            "فشل تحميل القنوات. تحقق من الاتصال ثم اضغط تحديث."
+
+                        Toast.makeText(
+                            this,
+                            "خطأ الشبكة: ${e.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
+
             } finally {
-                connection?.disconnect()
+
+                conn?.disconnect()
             }
         }
     }
 
-    // ───────────────────────── التصنيفات ─────────────────────────
+    // تشغيل القناة
 
-    private fun showCategories() {
-        categoryRow.removeAllViews()
-        val cats = listOf(ALL) +
-            channels.map { it.category }.filter { it.isNotBlank() }.distinct()
-        cats.forEach { cat ->
-            val chip = TextView(this).apply {
-                text = cat
-                textSize = 15f
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                setPadding(dp(20), dp(8), dp(20), dp(8))
-                tag = cat
-                isFocusable = true
-                isClickable = true
-                background = chipBg(false, cat == selectedCategory)
-                setOnClickListener {
-                    selectedCategory = cat
-                    refreshCategoryStyles()
-                    showChannels(focusFirst = false)
-                }
-                setOnFocusChangeListener { v, f ->
-                    v.background = chipBg(f, (v.tag as String) == selectedCategory)
-                }
-            }
-            categoryRow.addView(
-                chip,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(10) }
-            )
-        }
-    }
+    private fun play(
+        ch: Channel,
+        retry: Boolean = false
+    ) {
 
-    private fun refreshCategoryStyles() {
-        for (i in 0 until categoryRow.childCount) {
-            val v = categoryRow.getChildAt(i)
-            v.background = chipBg(v.isFocused, (v.tag as String) == selectedCategory)
-        }
-    }
-
-    // ───────────────────────── بطاقات القنوات ─────────────────────────
-
-    private fun showChannels(focusFirst: Boolean) {
-        channelRow.removeAllViews()
-
-        val list = if (selectedCategory == ALL) channels
-        else channels.filter { it.category == selectedCategory }
-
-        if (list.isEmpty()) {
-            channelRow.addView(TextView(this).apply {
-                text = "لا توجد قنوات متاحة"
-                textSize = 15f
-                setTextColor(Color.LTGRAY)
-                setPadding(dp(8), dp(30), dp(8), dp(30))
-            })
-            return
+        if (!retry) {
+            attempts = 0
         }
 
-        list.forEach { channel ->
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                tag = channel
-                setPadding(dp(10), dp(12), dp(10), dp(12))
-                isFocusable = true
-                isClickable = true
-                background = cardBg(false, channel.url == currentUrl)
-                setOnClickListener { playChannel(channel) }
-                setOnFocusChangeListener { v, f ->
-                    v.animate()
-                        .scaleX(if (f) 1.08f else 1f)
-                        .scaleY(if (f) 1.08f else 1f)
-                        .setDuration(150)
-                        .start()
-                    v.background = cardBg(f, channel.url == currentUrl)
-                    v.elevation = if (f) dp(8).toFloat() else 0f
-                }
-            }
-
-            val icon = TextView(this).apply {
-                text = channel.name.trim().take(1)
-                textSize = 20f
-                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                background = GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(cyan, purple)
-                ).apply { shape = GradientDrawable.OVAL }
-            }
-            card.addView(icon, LinearLayout.LayoutParams(dp(44), dp(44)))
-
-            card.addView(TextView(this).apply {
-                text = channel.name
-                textSize = 15f
-                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-                setTextColor(Color.WHITE)
-                gravity = Gravity.CENTER
-                maxLines = 1
-                setPadding(0, dp(8), 0, 0)
-            })
-
-            if (channel.quality.isNotBlank()) {
-                card.addView(TextView(this).apply {
-                    text = channel.quality
-                    textSize = 11f
-                    setTextColor(cyan)
-                    gravity = Gravity.CENTER
-                    background = shape(Color.argb(60, 0, 229, 255), 10)
-                    setPadding(dp(8), dp(1), dp(8), dp(1))
-                }, LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(4) })
-            }
-
-            channelRow.addView(
-                card,
-                LinearLayout.LayoutParams(dp(150), dp(112))
-                    .apply { marginEnd = dp(14) }
-            )
-        }
-
-        if (focusFirst) channelRow.getChildAt(0)?.requestFocus()
-    }
-
-    private fun refreshSelection() {
-        for (i in 0 until channelRow.childCount) {
-            val v = channelRow.getChildAt(i)
-            val ch = v.tag as? Channel ?: continue
-            v.background = cardBg(v.isFocused, ch.url == currentUrl)
-        }
-    }
-
-    // ───────────────────────── التشغيل ─────────────────────────
-
-    private fun playChannel(channel: Channel, isRetry: Boolean = false) {
-        if (!isRetry) retries = 0
-        lastChannel = channel
-        if (channel.url.isBlank()) {
-            Toast.makeText(this, "رابط القناة غير موجود", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        // إذا النوع auto أو غير معروف نخمّنه من الرابط، وإلا نترك المشغل يكتشفه
-        val lowerUrl = channel.url.lowercase().substringBefore("?")
-        val mimeType = when (channel.type) {
-            "hls", "m3u8" -> MimeTypes.APPLICATION_M3U8
-            "dash", "mpd" -> MimeTypes.APPLICATION_MPD
-            "ts", "mp4", "progressive" -> null
-            else -> when {
-                lowerUrl.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
-                lowerUrl.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
-                else -> null
-            }
-        }
+        current = ch
 
         try {
-            val headers = mutableMapOf<String, String>()
-            if (channel.referer.isNotBlank()) {
-                headers["Referer"] = channel.referer
+
+            val path =
+                ch.url.substringBefore('?')
+
+            val mime = when (ch.type) {
+
+                "hls", "m3u8" ->
+                    MimeTypes.APPLICATION_M3U8
+
+                "dash", "mpd" ->
+                    MimeTypes.APPLICATION_MPD
+
+                "ss", "smoothstreaming", "ism" ->
+                    MimeTypes.APPLICATION_SS
+
+                "rtsp" ->
+                    null
+
+                else -> when {
+
+                    path.endsWith(
+                        ".m3u8",
+                        true
+                    ) ->
+                        MimeTypes.APPLICATION_M3U8
+
+                    path.endsWith(
+                        ".mpd",
+                        true
+                    ) ->
+                        MimeTypes.APPLICATION_MPD
+
+                    else -> null
+                }
             }
 
-            val httpFactory = DefaultHttpDataSource.Factory()
-                .setUserAgent(
-                    channel.userAgent.ifBlank {
-                        Util.getUserAgent(this, "AlMustadiraTV")
-                    }
+            val headers =
+                mutableMapOf<String, String>()
+
+            if (ch.referer.isNotBlank()) {
+
+                headers["Referer"] =
+                    ch.referer
+            }
+
+            val http =
+                DefaultHttpDataSource.Factory()
+                    .setUserAgent(
+                        ch.agent.ifBlank {
+                            Util.getUserAgent(
+                                this,
+                                "AlMustadiraTV"
+                            )
+                        }
+                    )
+                    .setDefaultRequestProperties(
+                        headers
+                    )
+                    .setConnectTimeoutMs(15000)
+                    .setReadTimeoutMs(20000)
+                    .setAllowCrossProtocolRedirects(
+                        true
+                    )
+
+            val factory =
+                DefaultMediaSourceFactory(
+                    DefaultDataSource.Factory(
+                        this,
+                        http
+                    )
                 )
-                .setConnectTimeoutMs(15000)
-                .setReadTimeoutMs(20000)
-                .setAllowCrossProtocolRedirects(true)
-                .setDefaultRequestProperties(headers)
 
-            val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
-            val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            val item =
+                MediaItem.Builder()
+                    .setUri(ch.url)
+                    .apply {
 
-            val mediaItemBuilder = MediaItem.Builder().setUri(channel.url)
-            if (mimeType != null) mediaItemBuilder.setMimeType(mimeType)
+                        if (mime != null) {
+                            setMimeType(mime)
+                        }
 
-            val mediaSource =
-                mediaSourceFactory.createMediaSource(mediaItemBuilder.build())
+                    }.build()
 
             player.stop()
-            player.clearMediaItems()
-            player.setMediaSource(mediaSource)
+
+            player.setMediaSource(
+                factory.createMediaSource(item)
+            )
+
             player.prepare()
+
             player.playWhenReady = true
 
-            currentUrl = channel.url
-            nowTitle.text = channel.name
-            nowSub.text = buildString {
-                append(channel.category)
-                if (channel.quality.isNotBlank()) append("  •  ${channel.quality}")
-            }
-            statusText.text = "جاري تشغيل ${channel.name}"
-            refreshSelection()
+            title.text = ch.name
+
+            status.text =
+                "جاري تشغيل ${ch.name}..."
+
+            prefs.edit()
+                .putString(
+                    "last_url",
+                    ch.url
+                )
+                .apply()
+
+            renderChannels()
+
         } catch (e: Exception) {
-            statusText.text = "تعذر تشغيل القناة"
-            Toast.makeText(
-                this,
-                "تعذر تشغيل القناة: تحقق من رابط البث",
-                Toast.LENGTH_LONG
-            ).show()
+
+            status.text =
+                "تعذر تشغيل القناة: ${e.message ?: "رابط غير صالح"}"
         }
     }
 
-    // ───────────────────────── الأزرار والإغلاق ─────────────────────────
+    // تغيير حجم الصورة
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (isFullscreen) {
-                setFullscreen(false)
-                return true
-            }
-            if (::playerView.isInitialized && playerView.isControllerFullyVisible) {
-                playerView.hideController()
-                return true
-            }
-        }
-        return super.onKeyDown(keyCode, event)
+    private fun cycleAspect() {
+
+        aspect =
+            (aspect + 1) % aspectValues.size
+
+        playerView.resizeMode =
+            aspectValues[aspect]
+
+        Toast.makeText(
+            this,
+            "الصورة: ${aspectNames[aspect]}",
+            Toast.LENGTH_SHORT
+        ).show()
     }
+
+    // ملء الشاشة
+
+    private fun setFullscreen(enable: Boolean) {
+
+        if (fullscreen == enable) return
+
+        fullscreen = enable
+
+        if (enable) {
+
+            lastFocus = currentFocus
+
+            playerHolder.removeView(playerBox)
+
+            root.addView(
+                playerBox,
+                FrameLayout.LayoutParams(
+                    -1,
+                    -1
+                )
+            )
+
+            content.visibility = View.GONE
+
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+
+            playerView.showController()
+            playerView.requestFocus()
+
+        } else {
+
+            root.removeView(playerBox)
+
+            playerHolder.addView(
+                playerBox,
+                FrameLayout.LayoutParams(
+                    -1,
+                    -1
+                )
+            )
+
+            content.visibility = View.VISIBLE
+
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_VISIBLE
+
+            lastFocus?.requestFocus()
+        }
+    }
+
+    // زر الرجوع
+
+    override fun onKeyDown(
+        keyCode: Int,
+        event: KeyEvent
+    ): Boolean {
+
+        if (
+            keyCode == KeyEvent.KEYCODE_BACK &&
+            fullscreen
+        ) {
+
+            setFullscreen(false)
+
+            return true
+        }
+
+        return super.onKeyDown(
+            keyCode,
+            event
+        )
+    }
+
+    // إيقاف البث عند مغادرة التطبيق
+
+    override fun onStop() {
+
+        if (::player.isInitialized) {
+            player.pause()
+        }
+
+        super.onStop()
+    }
+
+    // تحرير الموارد
 
     override fun onDestroy() {
+
         if (::player.isInitialized) {
             player.release()
         }
-        executor.shutdownNow()
+
+        pool.shutdownNow()
+
         super.onDestroy()
     }
 }
