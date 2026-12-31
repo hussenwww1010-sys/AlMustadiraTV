@@ -736,3 +736,826 @@ class MainActivity : Activity() {
         space(page, 10)
 
         // =====================================
+        // التصنيفات
+        // =====================================
+
+        categories = row()
+
+        val categoryScroll =
+            HorizontalScrollView(this).apply {
+
+                isHorizontalScrollBarEnabled = false
+
+                addView(categories)
+            }
+
+        page.addView(categoryScroll)
+
+        space(page, 12)
+
+        count = label(
+            "",
+            13f,
+            false,
+            mutedColor
+        )
+
+        page.addView(count)
+
+        space(page, 8)
+
+        // =====================================
+        // قائمة القنوات
+        // =====================================
+
+        channelList = column()
+
+        page.addView(channelList)
+
+        setContentView(root)
+
+        updateFavoriteButton()
+        renderCategories()
+        renderChannels()
+    }
+
+    // =====================================
+    // المفضلة
+    // =====================================
+
+    private fun updateFavoriteButton() {
+
+        favoriteToggle.text =
+            if (favoritesOnly) {
+                "★ كل القنوات"
+            } else {
+                "☆ المفضلة"
+            }
+    }
+
+    private fun favoriteUrls(): Set<String> {
+
+        return prefs.getStringSet(
+            "favorite_urls",
+            emptySet()
+        ).orEmpty()
+    }
+
+    private fun toggleFavorite(
+        channel: Channel
+    ) {
+
+        val favorites =
+            favoriteUrls().toMutableSet()
+
+        if (!favorites.add(channel.url)) {
+
+            favorites.remove(channel.url)
+        }
+
+        prefs.edit()
+            .putStringSet(
+                "favorite_urls",
+                favorites
+            )
+            .apply()
+
+        renderChannels()
+    }
+
+    // =====================================
+    // عرض التصنيفات
+    // =====================================
+
+    private fun renderCategories() {
+
+        categories.removeAllViews()
+
+        val names =
+            listOf("الكل") +
+            channels.map {
+                it.category
+            }
+                .filter {
+                    it.isNotBlank()
+                }
+                .distinct()
+
+        names.forEach { name ->
+
+            val item = button(name) {
+
+                category = name
+
+                renderCategories()
+                renderChannels()
+            }
+
+            if (category == name) {
+
+                item.background = bg(
+                    Color.rgb(24, 85, 119),
+                    14,
+                    accentColor
+                )
+            }
+
+            categories.addView(
+                item,
+                LinearLayout.LayoutParams(
+                    -2,
+                    -2
+                ).apply {
+                    marginEnd = dp(8)
+                }
+            )
+        }
+    }
+
+    // =====================================
+    // عرض القنوات
+    // =====================================
+
+    private fun renderChannels() {
+
+        if (!::channelList.isInitialized) {
+            return
+        }
+
+        channelList.removeAllViews()
+
+        val favorites = favoriteUrls()
+
+        val list = channels.filter { channel ->
+
+            (
+                category == "الكل" ||
+                channel.category == category
+            ) &&
+            (
+                !favoritesOnly ||
+                channel.url in favorites
+            ) &&
+            (
+                query.isBlank() ||
+                channel.name.contains(
+                    query,
+                    ignoreCase = true
+                )
+            )
+        }
+
+        count.text =
+            "${list.size} قناة"
+
+        if (list.isEmpty()) {
+
+            channelList.addView(
+                label(
+                    "لا توجد قنوات مطابقة",
+                    15f,
+                    false,
+                    mutedColor
+                )
+            )
+
+            return
+        }
+
+        list.forEach { channel ->
+
+            val card = row().apply {
+
+                background = bg(
+                    panelColor,
+                    14,
+                    if (
+                        current?.url == channel.url
+                    ) {
+                        accentColor
+                    } else {
+                        0
+                    }
+                )
+
+                setPadding(
+                    dp(12),
+                    dp(9),
+                    dp(12),
+                    dp(9)
+                )
+
+                isFocusable = true
+                isClickable = true
+
+                contentDescription =
+                    "تشغيل ${channel.name}"
+
+                setOnClickListener {
+
+                    play(channel)
+                }
+
+                setOnFocusChangeListener { view, focused ->
+
+                    view.background = bg(
+                        if (focused) {
+                            Color.rgb(26, 69, 99)
+                        } else {
+                            panelColor
+                        },
+                        14,
+                        if (
+                            focused ||
+                            current?.url == channel.url
+                        ) {
+                            accentColor
+                        } else {
+                            0
+                        }
+                    )
+                }
+            }
+
+            // أيقونة التشغيل
+
+            val playIcon = label(
+                "▶",
+                22f,
+                true,
+                accentColor
+            ).apply {
+
+                gravity = Gravity.CENTER
+            }
+
+            card.addView(
+                playIcon,
+                LinearLayout.LayoutParams(
+                    dp(40),
+                    dp(42)
+                )
+            )
+
+            // معلومات القناة
+
+            val detail = column()
+
+            val channelName = label(
+                channel.name,
+                16f,
+                true
+            ).apply {
+
+                maxLines = 1
+
+                ellipsize =
+                    android.text.TextUtils.TruncateAt.END
+            }
+
+            detail.addView(channelName)
+
+            val channelInfo = listOf(
+                channel.category,
+                channel.quality
+            )
+                .filter {
+                    it.isNotBlank()
+                }
+                .joinToString(" • ")
+
+            detail.addView(
+                label(
+                    channelInfo,
+                    12f,
+                    false,
+                    mutedColor
+                )
+            )
+
+            card.addView(
+                detail,
+                LinearLayout.LayoutParams(
+                    0,
+                    -2,
+                    1f
+                )
+            )
+
+            // زر المفضلة
+
+            val star = button(
+                if (channel.url in favorites) {
+                    "★"
+                } else {
+                    "☆"
+                }
+            ) {
+
+                toggleFavorite(channel)
+            }
+
+            star.contentDescription =
+                "تبديل مفضلة ${channel.name}"
+
+            card.addView(star)
+
+            channelList.addView(
+                card,
+                LinearLayout.LayoutParams(
+                    -1,
+                    dp(74)
+                ).apply {
+                    bottomMargin = dp(8)
+                }
+            )
+        }
+    }
+
+    // =====================================
+    // تحميل القنوات
+    // =====================================
+
+    private fun load() {
+
+        if (loading || isFinishing) {
+            return
+        }
+
+        loading = true
+
+        status.text =
+            "جاري تحميل قائمة القنوات..."
+
+        pool.execute {
+
+            var connection: HttpURLConnection? = null
+
+            try {
+
+                connection =
+                    URL(feed).openConnection()
+                        as HttpURLConnection
+
+                connection.connectTimeout = 15000
+                connection.readTimeout = 15000
+
+                connection.setRequestProperty(
+                    "Accept",
+                    "application/json"
+                )
+
+                connection.setRequestProperty(
+                    "Cache-Control",
+                    "no-cache"
+                )
+
+                val responseCode =
+                    connection.responseCode
+
+                if (responseCode !in 200..299) {
+
+                    error(
+                        "HTTP $responseCode"
+                    )
+                }
+
+                val body =
+                    connection.inputStream
+                        .bufferedReader(Charsets.UTF_8)
+                        .use {
+                            it.readText()
+                        }
+
+                val array =
+                    JSONObject(body)
+                        .getJSONArray("channels")
+
+                val result =
+                    ArrayList<Channel>()
+
+                for (i in 0 until array.length()) {
+
+                    val item =
+                        array.optJSONObject(i)
+                            ?: continue
+
+                    if (
+                        !item.optBoolean(
+                            "enabled",
+                            true
+                        )
+                    ) {
+                        continue
+                    }
+
+                    val url =
+                        item.optString("url").trim()
+
+                    if (
+                        !url.startsWith(
+                            "https://",
+                            true
+                        ) &&
+                        !url.startsWith(
+                            "http://",
+                            true
+                        )
+                    ) {
+                        continue
+                    }
+
+                    result.add(
+                        Channel(
+                            name = item.optString(
+                                "name",
+                                "قناة ${i + 1}"
+                            ),
+                            url = url,
+                            type = item.optString(
+                                "type",
+                                "auto"
+                            ).lowercase(),
+                            category = item.optString(
+                                "category",
+                                "رياضية"
+                            ),
+                            quality = item.optString(
+                                "quality"
+                            ),
+                            agent = item.optString(
+                                "userAgent"
+                            ),
+                            referer = item.optString(
+                                "referer"
+                            )
+                        )
+                    )
+                }
+
+                runOnUiThread {
+
+                    if (
+                        isFinishing ||
+                        isDestroyed
+                    ) {
+                        return@runOnUiThread
+                    }
+
+                    loading = false
+
+                    channels = result
+
+                    if (
+                        category != "الكل" &&
+                        channels.none {
+                            it.category == category
+                        }
+                    ) {
+                        category = "الكل"
+                    }
+
+                    renderCategories()
+                    renderChannels()
+
+                    status.text =
+                        "تم تحميل ${result.size} قناة"
+
+                    val saved =
+                        prefs.getString(
+                            "last_url",
+                            null
+                        )
+
+                    if (current == null) {
+
+                        result.firstOrNull {
+                            it.url == saved
+                        }?.let { channel ->
+
+                            current = channel
+
+                            title.text =
+                                "آخر مشاهدة: ${channel.name}"
+
+                            renderChannels()
+                        }
+                    }
+                }
+
+            } catch (e: Exception) {
+
+                runOnUiThread {
+
+                    if (
+                        !isFinishing &&
+                        !isDestroyed
+                    ) {
+
+                        loading = false
+
+                        status.text =
+                            "فشل تحميل القنوات. تحقق من الاتصال ثم اضغط تحديث."
+
+                        Toast.makeText(
+                            this@MainActivity,
+                            "خطأ الشبكة: ${e.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+
+            } finally {
+
+                connection?.disconnect()
+            }
+        }
+    }
+
+    // =====================================
+    // تشغيل القنوات
+    // =====================================
+
+    private fun play(
+        channel: Channel,
+        retry: Boolean = false
+    ) {
+
+        if (!retry) {
+            attempts = 0
+        }
+
+        current = channel
+
+        try {
+
+            val path =
+                channel.url.substringBefore('?')
+
+            val mimeType = when (channel.type) {
+
+                "hls", "m3u8" ->
+                    MimeTypes.APPLICATION_M3U8
+
+                "dash", "mpd" ->
+                    MimeTypes.APPLICATION_MPD
+
+                "ss", "smoothstreaming", "ism" ->
+                    MimeTypes.APPLICATION_SS
+
+                "rtsp" ->
+                    null
+
+                else -> when {
+
+                    path.endsWith(
+                        ".m3u8",
+                        true
+                    ) ->
+                        MimeTypes.APPLICATION_M3U8
+
+                    path.endsWith(
+                        ".mpd",
+                        true
+                    ) ->
+                        MimeTypes.APPLICATION_MPD
+
+                    else ->
+                        null
+                }
+            }
+
+            // إعداد HTTP
+
+            val headers =
+                mutableMapOf<String, String>()
+
+            if (channel.referer.isNotBlank()) {
+
+                headers["Referer"] =
+                    channel.referer
+            }
+
+            val httpFactory =
+                DefaultHttpDataSource.Factory()
+                    .setUserAgent(
+                        channel.agent.ifBlank {
+
+                            Util.getUserAgent(
+                                this,
+                                "AlMustadiraTV"
+                            )
+                        }
+                    )
+                    .setDefaultRequestProperties(
+                        headers
+                    )
+                    .setConnectTimeoutMs(15000)
+                    .setReadTimeoutMs(20000)
+                    .setAllowCrossProtocolRedirects(
+                        true
+                    )
+
+            val dataSourceFactory =
+                DefaultDataSource.Factory(
+                    this,
+                    httpFactory
+                )
+
+            val mediaSourceFactory =
+                DefaultMediaSourceFactory(
+                    dataSourceFactory
+                )
+
+            // إعداد ملف البث
+
+            val mediaItemBuilder =
+                MediaItem.Builder()
+                    .setUri(channel.url)
+
+            if (mimeType != null) {
+
+                mediaItemBuilder.setMimeType(
+                    mimeType
+                )
+            }
+
+            val mediaItem =
+                mediaItemBuilder.build()
+
+            val mediaSource =
+                mediaSourceFactory.createMediaSource(
+                    mediaItem
+                )
+
+            // بدء التشغيل
+
+            player.stop()
+
+            player.setMediaSource(
+                mediaSource
+            )
+
+            player.prepare()
+
+            player.playWhenReady = true
+
+            title.text =
+                channel.name
+
+            status.text =
+                "جاري تشغيل ${channel.name}..."
+
+            // حفظ آخر قناة
+
+            prefs.edit()
+                .putString(
+                    "last_url",
+                    channel.url
+                )
+                .apply()
+
+            renderChannels()
+
+        } catch (e: Exception) {
+
+            status.text =
+                "تعذر تشغيل القناة: ${e.message ?: "رابط غير صالح"}"
+        }
+    }
+
+    // =====================================
+    // تغيير أبعاد الصورة
+    // =====================================
+
+    private fun cycleAspect() {
+
+        aspect =
+            (aspect + 1) % aspectValues.size
+
+        playerView.resizeMode =
+            aspectValues[aspect]
+
+        Toast.makeText(
+            this,
+            "الصورة: ${aspectNames[aspect]}",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    // =====================================
+    // ملء الشاشة
+    // =====================================
+
+    private fun setFullscreen(
+        enable: Boolean
+    ) {
+
+        if (fullscreen == enable) {
+            return
+        }
+
+        fullscreen = enable
+
+        if (enable) {
+
+            lastFocus = currentFocus
+
+            playerHolder.removeView(
+                playerBox
+            )
+
+            root.addView(
+                playerBox,
+                FrameLayout.LayoutParams(
+                    -1,
+                    -1
+                )
+            )
+
+            content.visibility = View.GONE
+
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+
+            playerView.showController()
+            playerView.requestFocus()
+
+        } else {
+
+            root.removeView(
+                playerBox
+            )
+
+            playerHolder.addView(
+                playerBox,
+                FrameLayout.LayoutParams(
+                    -1,
+                    -1
+                )
+            )
+
+            content.visibility = View.VISIBLE
+
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility =
+                View.SYSTEM_UI_FLAG_VISIBLE
+
+            lastFocus?.requestFocus()
+        }
+    }
+
+    // =====================================
+    // زر الرجوع
+    // =====================================
+
+    override fun onKeyDown(
+        keyCode: Int,
+        event: KeyEvent
+    ): Boolean {
+
+        if (
+            keyCode == KeyEvent.KEYCODE_BACK &&
+            fullscreen
+        ) {
+
+            setFullscreen(false)
+
+            return true
+        }
+
+        return super.onKeyDown(
+            keyCode,
+            event
+        )
+    }
+
+    // =====================================
+    // دورة حياة المشغل
+    // =====================================
+
+    override fun onStop() {
+
+        if (::player.isInitialized) {
+
+            player.pause()
+        }
+
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+
+        if (::player.isInitialized) {
+
+            player.release()
+        }
+
+        pool.shutdownNow()
+
+        super.onDestroy()
+    }
+}
