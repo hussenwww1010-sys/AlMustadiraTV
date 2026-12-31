@@ -1,4 +1,3 @@
-
 name: Build AlMustadira TV
 
 on:
@@ -8,7 +7,7 @@ on:
       - main
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -35,11 +34,17 @@ jobs:
       - name: Build APK
         run: gradle --no-daemon assembleDebug --stacktrace --info
 
-      - name: Upload APK
-        if: success()
-        uses: actions/upload-artifact@v4
+      - name: Prepare direct APK
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$APK_PATH"
+          cp "$APK_PATH" AlMustadira-TV.apk
+
+      - name: Publish APK Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: AlMustadira-TV-APK
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 7
+          tag_name: build-${{ github.run_number }}
+          name: AlMustadira TV Build ${{ github.run_number }}
+          files: AlMustadira-TV.apk
+          generate_release_notes: true
+          make_latest: true
